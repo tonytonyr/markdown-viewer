@@ -1,0 +1,123 @@
+/* Global app styles: theme tokens + layout primitives */
+
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+    Arial, sans-serif;
+  --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+/* Dark theme (default) */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1e1e1e;
+  --fg: #d4d4d4;
+  --muted: #9b9b9b;
+  --border: #333333;
+  --sidebar-bg: #252526;
+  --topbar-bg: #2d2d2d;
+  --row-hover: #2a2d2e;
+  --row-active: #37373d;
+  --btn-bg: #3a3d41;
+  --btn-fg: #e8e8e8;
+  --btn-hover: #45494e;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --fg: #24292f;
+  --muted: #6c7686;
+  --border: #e1e4e8;
+  --sidebar-bg: #f6f8fa;
+  --topbar-bg: #ffffff;
+  --row-hover: #eaeef2;
+  --row-active: #d8e1e9;
+  --btn-bg: #f0f3f6;
+  --btn-fg: #24292f;
+  --btn-hover: #e1e7ee;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+#app {
+  height: 100vh;
+}
+
+.btn {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  line-height: 1.4;
+}
+.btn:hover {
+  background: var(--btn-hover);
+}
+.btn.icon-btn {
+  padding: 4px 8px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+textarea {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* editor area styling */
+:global(.editor) {
+  display: block !important;
+  border-right: 1px solid var(--border);
+  overflow: auto;
+  background: var(--bg);
+}
+:global(.editor textarea) {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 16px;
+}
+
+.status {
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  background: var(--topbar-bg);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}

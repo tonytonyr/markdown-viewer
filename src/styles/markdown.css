@@ -1,0 +1,216 @@
+/* Markdown rendered content styling (GitHub-ish, light + dark) */
+
+.md-preview {
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--fg);
+}
+
+.md-preview :is(h1, h2, h3, h4, h5, h6) {
+  margin: 24px 0 16px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.md-preview h1 {
+  font-size: 2em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+.md-preview h2 {
+  font-size: 1.5em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+.md-preview h3 {
+  font-size: 1.25em;
+}
+.md-preview h4 {
+  font-size: 1em;
+}
+.md-preview p {
+  margin: 0 0 16px;
+}
+.md-preview a {
+  color: #58a6ff;
+  text-decoration: none;
+}
+.md-preview a:hover {
+  text-decoration: underline;
+}
+.md-preview ul,
+.md-preview ol {
+  margin: 0 0 16px;
+  padding-left: 2em;
+}
+.md-preview li {
+  margin: 4px 0;
+}
+.md-preview blockquote {
+  margin: 0 0 16px;
+  padding: 0 1em;
+  color: var(--muted);
+  border-left: 4px solid var(--border);
+}
+.md-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--row-hover);
+  padding: 0.2em 0.4em;
+  border-radius: 4px;
+}
+.md-preview pre {
+  margin: 0 0 16px;
+  padding: 16px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+}
+.md-preview pre code {
+  background: none;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.md-preview pre.hljs {
+  background: var(--sidebar-bg);
+}
+.md-preview table {
+  border-collapse: collapse;
+  margin: 0 0 16px;
+  display: block;
+  overflow: auto;
+}
+.md-preview th,
+.md-preview td {
+  border: 1px solid var(--border);
+  padding: 6px 13px;
+}
+.md-preview th {
+  font-weight: 600;
+  background: var(--sidebar-bg);
+}
+.md-preview hr {
+  border: none;
+  border-top: 2px solid var(--border);
+  margin: 24px 0;
+}
+.md-preview img {
+  max-width: 100%;
+}
+
+/* task lists */
+.md-preview .task-list-item {
+  list-style: none;
+}
+.md-preview .task-list-item-checkbox {
+  margin: 0 6px 0 -1.4em;
+}
+
+/* frontmatter (collapsible Properties, closed by default) */
+.md-preview details.frontmatter {
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--sidebar-bg);
+  font-size: 13px;
+}
+.md-preview details.frontmatter > summary {
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+  user-select: none;
+  color: var(--fg);
+}
+.md-preview details.frontmatter > summary::-webkit-details-marker {
+  display: none;
+}
+.md-preview details.frontmatter > summary::before {
+  content: "▸";
+  display: inline-block;
+  width: 1em;
+  color: var(--muted);
+  transition: transform 0.1s ease;
+}
+.md-preview details.frontmatter[open] > summary::before {
+  transform: rotate(90deg);
+}
+.md-preview table.frontmatter-table {
+  margin: 8px 0 0;
+  display: table;
+  border-collapse: collapse;
+}
+.md-preview table.frontmatter-table th,
+.md-preview table.frontmatter-table td {
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  font-size: 13px;
+  text-align: left;
+  vertical-align: top;
+}
+.md-preview table.frontmatter-table th {
+  font-weight: 600;
+  background: var(--row-hover);
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+/* wikilinks (Obsidian [[...]]) */
+.md-preview a.wikilink {
+  color: #58a6ff;
+  text-decoration: none;
+  border-bottom: 1px dotted #58a6ff66;
+  cursor: pointer;
+}
+.md-preview a.wikilink:hover {
+  text-decoration: underline;
+}
+.md-preview a.wikilink-missing {
+  color: #ff6b6b;
+  border-bottom: 1px dotted #ff6b6b66;
+}
+
+/* footnotes */
+.md-preview .footnote {
+  font-size: 0.85em;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.md-preview .footnote-ref a {
+  text-decoration: none;
+}
+
+/* mermaid */
+.md-preview .mermaid-rendered {
+  text-align: center;
+  margin: 16px 0;
+}
+.md-preview .mermaid-rendered svg {
+  max-width: 100%;
+}
+.md-preview .mermaid-error {
+  color: #ff6b6b;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  padding: 8px;
+  border: 1px solid #ff6b6b33;
+  border-radius: 4px;
+}
+
+/* plain-text rendering for non-markdown files (.txt) */
+.md-preview pre.plain-text {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 16px;
+  color: var(--fg);
+}
