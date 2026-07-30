@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ipc } from "$lib/ipc";
+  import { ipc, type SearchHit } from "$lib/ipc";
   import {
     tree,
     currentPath,
@@ -8,25 +8,52 @@
     standalone,
     viewMode,
     status,
+    dirty,
+    loadError,
+    outline,
     navigateTo,
     goBack,
+    goForward,
     goBackTo,
     canGoBack,
+    canGoForward,
     historyList,
     resetHistory,
+    confirmDiscard,
+    expandedDirs,
+    revealInTree,
+    openTabs,
+    closeTab,
+    cycleTab,
+    resetTabs,
   } from "$lib/state/app";
-  import { theme } from "$lib/state/theme";
+  import { fileKind } from "$lib/state/types";
+  import { theme, themePref, cycleTheme } from "$lib/state/theme";
+  import {
+    zoom,
+    zoomIn,
+    zoomOut,
+    zoomReset,
+    sidebarWidthPref,
+    sidebarCollapsedPref,
+    outlineOpenPref,
+  } from "$lib/state/prefs";
+  import { addRecent, removeRecent, type RecentEntry } from "$lib/state/recents";
   import { breadcrumbs } from "$lib/tree/resolve";
   import FileTree from "$components/FileTree.svelte";
+  import TabStrip from "$components/TabStrip.svelte";
   import MarkdownPreview from "$components/MarkdownPreview.svelte";
+  import FindBar from "$components/FindBar.svelte";
+  import QuickOpen from "$components/QuickOpen.svelte";
+  import SearchPanel from "$components/SearchPanel.svelte";
+  import Outline from "$components/Outline.svelte";
+  import Welcome from "$components/Welcome.svelte";
   import { onMount } from "svelte";
+  import { get } from "svelte/store";
 
-  // ---- Sidebar resize + collapse ----
+  // ---- Sidebar resize + collapse (persisted) ----
   const MIN_SIDEBAR = 160;
   const MAX_SIDEBAR = 560;
-  const DEFAULT_SIDEBAR = 260;
-  let sidebarWidth = $state(DEFAULT_SIDEBAR);
-  let sidebarCollapsed = $state(false);
   let dragging = $state(false);
 
   function startDrag(ev: MouseEvent) {
@@ -36,7 +63,7 @@
       let w = e.clientX;
       if (w < MIN_SIDEBAR) w = MIN_SIDEBAR;
       if (w > MAX_SIDEBAR) w = MAX_SIDEBAR;
-      sidebarWidth = w;
+      $sidebarWidthPref = w;
     };
     const onUp = () => {
       dragging = false;
@@ -48,7 +75,20 @@
   }
 
   function toggleSidebar() {
-    sidebarCollapsed = !sidebarCollapsed;
+    $sidebarCollapsedPref = !$sidebarCollapsedPref;
+  }
+
+  // ---- Overlays ----
+  let findOpen = $state(false);
+  let findQuery = $state("");
+  let quickOpenOpen = $state(false);
+  let searchOpen = $state(false);
+
+  function onSearchPick(hit: SearchHit, query: string) {
+    searchOpen = false;
+    navigateTo(hit.path);
+    findQuery = query;
+    findOpen = true;
   }
 
   // ---- Back-button right-click history menu ----
@@ -61,7 +101,7 @@
     if (!$canGoBack) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const MENU_W = 240;
+    const MENU_W = 280;
     const MENU_H_MAX = 320; // approx; actual is clamped by max-height CSS
     let x = ev.clientX;
     let y = ev.clientY;
@@ -103,37 +143,58 @@
     return parts[parts.length - 1] || p;
   }
 
+  /** Parent directory of a path, shortened for the back menu's secondary text. */
+  function parentDir(p: string | null): string {
+    if (!p) return "";
+    const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
+    parts.pop();
+    if (parts.length === 0) return "";
+    return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : parts.join("/");
+  }
+
   // Open a folder: load its tree and enter folder mode.
-  async function openFolderPath(path: string) {
+  async function openFolderPath(path: string): Promise<boolean> {
     try {
       const node = await ipc.openFolder(path);
       rootPath.set(path);
       tree.set(node);
       currentPath.set(null);
       currentContent.set("");
+      loadError.set(null);
       status.set("");
+      expandedDirs.set(new Set());
       resetHistory();
+      resetTabs();
+      addRecent(path, "folder");
+      return true;
     } catch (e) {
       status.set("Error opening folder: " + (e as Error).message);
+      return false;
     }
   }
 
   // Open a single file: enter standalone mode focused on that file.
-  async function openFilePath(path: string) {
+  async function openFilePath(path: string): Promise<boolean> {
     try {
       const content = await ipc.readFile(path);
       rootPath.set(null);
       tree.set(null);
+      resetTabs();
       currentPath.set(path);
       currentContent.set(content);
+      loadError.set(null);
       status.set("");
       resetHistory();
+      addRecent(path, "file");
+      return true;
     } catch (e) {
       status.set("Error opening file: " + (e as Error).message);
+      return false;
     }
   }
 
   async function openFolder() {
+    if (!confirmDiscard()) return;
     if (ipc.isTauri) {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({ directory: true, multiple: false });
@@ -145,12 +206,16 @@
   }
 
   async function openFile() {
+    if (!confirmDiscard()) return;
     if (ipc.isTauri) {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({
         directory: false,
         multiple: false,
-        filters: [{ name: "Markdown", extensions: ["md", "markdown", "txt"] }],
+        filters: [
+          { name: "Markdown / text", extensions: ["md", "markdown", "txt"] },
+          { name: "All files", extensions: ["*"] },
+        ],
       });
       if (!selected) return;
       await openFilePath(selected as string);
@@ -159,45 +224,377 @@
     }
   }
 
-  // Launch: if a path was passed on the command line, open it directly.
-  onMount(async () => {
-    if (!ipc.isTauri) return;
-    try {
-      const path = await ipc.getInitialTarget();
-      if (!path) return;
-      // Decide file vs directory. A markdown/text extension => file, else folder.
-      const isFile = /\.(md|markdown|txt)$/i.test(path);
-      if (isFile) await openFilePath(path);
-      else await openFolderPath(path);
-    } catch {
-      // ignore — command unavailable
+  /** Standalone mode: open the current file's parent folder and keep the file
+   *  selected (what the button label promises). */
+  async function openContainingFolder() {
+    const p = $currentPath;
+    if (!p) {
+      await openFolder();
+      return;
     }
+    const dir = p.replace(/[\\/][^\\/]*$/, "");
+    if (!dir || dir === p) return;
+    const file = p;
+    if (await openFolderPath(dir)) {
+      navigateTo(file);
+    }
+  }
+
+  async function openRecent(entry: RecentEntry) {
+    if (!confirmDiscard()) return;
+    const ok =
+      entry.kind === "folder"
+        ? await openFolderPath(entry.path)
+        : await openFilePath(entry.path);
+    if (!ok) {
+      // target no longer exists — drop it from the list
+      removeRecent(entry.path, entry.kind);
+    }
+  }
+
+  /** Heuristic for launch/drop targets: an extension we can display => file. */
+  function looksLikeFile(path: string): boolean {
+    return /\.[^\\/]+$/.test(path) && fileKind(path) !== "binary";
+  }
+
+  // Launch: if a path was passed on the command line, open it directly.
+  onMount(() => {
+    let unlistenDrop: (() => void) | undefined;
+
+    void (async () => {
+      if (!ipc.isTauri) return;
+      try {
+        const path = await ipc.getInitialTarget();
+        if (path) {
+          if (looksLikeFile(path)) await openFilePath(path);
+          else await openFolderPath(path);
+        }
+      } catch {
+        // ignore — command unavailable
+      }
+      // Drag & drop: folders and files dropped onto the window open directly.
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        unlistenDrop = await getCurrentWebview().onDragDropEvent((event) => {
+          if (event.payload.type !== "drop") return;
+          const paths = event.payload.paths;
+          if (!paths || paths.length === 0) return;
+          const p = paths[0];
+          if (!confirmDiscard()) return;
+          if (looksLikeFile(p)) void openFilePath(p);
+          else void openFolderPath(p);
+        });
+      } catch {
+        // drag & drop unavailable — non-fatal
+      }
+    })();
+
+    return () => {
+      unlistenDrop?.();
+    };
   });
 
-  // Load file content whenever the selected path changes.
+  // ---- Load file content whenever the selected path changes ----
+  let savedContent = ""; // content as last loaded/saved (dirty baseline)
   let lastPath: string | null = null;
   $effect(() => {
     const p = $currentPath;
     if (p === lastPath) return;
     lastPath = p;
+    dirty.set(false);
     if (!p) {
       currentContent.set("");
+      loadError.set(null);
+      return;
+    }
+    // Reveal the file in the tree (expand ancestors; row scrolls itself).
+    if ($tree) revealInTree(p);
+
+    const kind = fileKind(p);
+    if (kind === "image" || kind === "binary") {
+      // not text — the preview handles these without file content
+      currentContent.set("");
+      loadError.set(null);
       return;
     }
     void (async () => {
       try {
         const content = await ipc.readFile(p);
         currentContent.set(content);
+        savedContent = content;
+        loadError.set(null);
         status.set("");
       } catch (e) {
-        status.set("Error: " + (e as Error).message);
+        loadError.set((e as Error).message);
         currentContent.set("");
       }
     })();
   });
 
+  // ---- Watch the open file for external changes (live re-render) ----
+  $effect(() => {
+    const p = $currentPath;
+    if (!p || !ipc.isTauri) return;
+    const kind = fileKind(p);
+    if (kind === "image" || kind === "binary") return;
+
+    let cancelled = false;
+    let unwatch: (() => void) | undefined;
+    let debounce: ReturnType<typeof setTimeout> | undefined;
+
+    void (async () => {
+      try {
+        const { watchImmediate } = await import("@tauri-apps/plugin-fs");
+        const un = await watchImmediate(
+          p,
+          () => {
+            clearTimeout(debounce);
+            debounce = setTimeout(async () => {
+              if (cancelled) return;
+              if (get(dirty)) {
+                status.set("File changed on disk — not reloaded (you have unsaved edits).");
+                return;
+              }
+              try {
+                const content = await ipc.readFile(p);
+                if (!cancelled && content !== get(currentContent)) {
+                  currentContent.set(content);
+                  savedContent = content;
+                  status.set("Reloaded — file changed on disk");
+                }
+              } catch {
+                // file removed/renamed — keep showing the last content
+              }
+            }, 250);
+          },
+          {}
+        );
+        if (cancelled) un();
+        else unwatch = un;
+      } catch {
+        // watching unavailable (permission/scope) — feature degrades silently
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      clearTimeout(debounce);
+      unwatch?.();
+    };
+  });
+
+  // ---- Editing ----
   function toggleEdit() {
     viewMode.update((m) => (m === "preview" ? "split" : "preview"));
+  }
+
+  function onEditorInput() {
+    dirty.set($currentContent !== savedContent);
+  }
+
+  async function save() {
+    const p = $currentPath;
+    if (!p || !$dirty) return;
+    try {
+      await ipc.writeFile(p, $currentContent);
+      savedContent = $currentContent;
+      dirty.set(false);
+      status.set("Saved " + shortName(p));
+    } catch (e) {
+      status.set("Error saving: " + (e as Error).message);
+    }
+  }
+
+  // ---- Print / Export ----
+
+  function printDoc() {
+    if (!$currentPath) return;
+    window.print();
+  }
+
+  /** Export the rendered document as a standalone HTML file. Styles are
+   *  inlined from the app's stylesheets; Mermaid diagrams export as SVG. */
+  async function exportHtml() {
+    const p = $currentPath;
+    if (!p || kindCur !== "markdown") return;
+    const containerEl = document.querySelector(".md-preview");
+    if (!containerEl) return;
+
+    const clone = containerEl.cloneNode(true) as HTMLElement;
+    // strip viewer-only artifacts
+    for (const b of Array.from(clone.querySelectorAll("button.code-copy"))) b.remove();
+    for (const m of Array.from(clone.querySelectorAll("mark.find-match"))) {
+      m.replaceWith(document.createTextNode(m.textContent ?? ""));
+    }
+    // asset-protocol image URLs only resolve inside the app; point exported
+    // images back at the files on disk.
+    for (const img of Array.from(clone.querySelectorAll("img"))) {
+      const src = img.getAttribute("src") ?? "";
+      const m = /^https?:\/\/asset\.localhost\/(.+)$/i.exec(src);
+      if (m) {
+        const abs = decodeURIComponent(m[1]).replace(/\\/g, "/").replace(/^\/+/, "");
+        img.setAttribute("src", "file:///" + abs);
+      }
+    }
+
+    // Inline every rule from the app's stylesheets (markdown styles, themes,
+    // KaTeX, highlight.js) so the file is self-contained apart from images.
+    let css = "";
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        for (const rule of Array.from(sheet.cssRules)) css += rule.cssText + "\n";
+      } catch {
+        // cross-origin sheet (none expected) — skip
+      }
+    }
+
+    const themeAttr = document.documentElement.getAttribute("data-theme") ?? "dark";
+    const title = shortName(p).replace(/\.(md|markdown)$/i, "");
+    const html =
+      `<!DOCTYPE html>\n<html data-theme="${themeAttr}">\n<head>\n<meta charset="utf-8">\n` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1">\n` +
+      `<title>${title}</title>\n<style>\n${css}</style>\n</head>\n` +
+      `<body style="background: var(--bg); margin: 0">\n` +
+      `<div class="md-preview" style="max-width: 820px; margin: 0 auto; padding: 32px 40px 64px">\n` +
+      clone.innerHTML +
+      `\n</div>\n</body>\n</html>\n`;
+
+    if (ipc.isTauri) {
+      const { save: saveDialog } = await import("@tauri-apps/plugin-dialog");
+      const target = await saveDialog({
+        defaultPath: p.replace(/\.(md|markdown)$/i, "") + ".html",
+        filters: [{ name: "HTML", extensions: ["html"] }],
+      });
+      if (!target) return;
+      try {
+        await ipc.writeFile(target, html);
+        status.set("Exported " + target);
+      } catch (e) {
+        status.set("Export failed: " + (e as Error).message);
+      }
+    } else {
+      const blob = new Blob([html], { type: "text/html" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = title + ".html";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+  }
+
+  // ---- Window title follows the current document ----
+  $effect(() => {
+    const file = $currentPath ? shortName($currentPath) : null;
+    const folder = $rootPath ? shortName($rootPath) : null;
+    const parts = [];
+    if (file) parts.push(($dirty ? "● " : "") + file);
+    if (folder) parts.push(folder);
+    parts.push("mdv");
+    const title = parts.join(" — ");
+    document.title = title;
+    if (ipc.isTauri) {
+      void (async () => {
+        try {
+          const { getCurrentWindow } = await import("@tauri-apps/api/window");
+          await getCurrentWindow().setTitle(title);
+        } catch {
+          // permission missing — document.title still set
+        }
+      })();
+    }
+  });
+
+  // ---- Status bar: word count / reading time ----
+  let kindCur = $derived(fileKind($currentPath));
+  let wordStats = $derived.by(() => {
+    if (!$currentPath || $loadError) return null;
+    if (kindCur !== "markdown" && kindCur !== "text") return null;
+    const words = ($currentContent.match(/\S+/g) ?? []).length;
+    if (words === 0) return null;
+    const minutes = Math.max(1, Math.round(words / 220));
+    return { words, minutes };
+  });
+
+  let showOutline = $derived(
+    $outlineOpenPref && !!$currentPath && kindCur === "markdown" && $outline.length > 0
+  );
+
+  // ---- Keyboard shortcuts + mouse back/forward buttons ----
+  function onGlobalKeydown(e: KeyboardEvent) {
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (e.altKey && e.key === "ArrowLeft") {
+      e.preventDefault();
+      goBack();
+    } else if (e.altKey && e.key === "ArrowRight") {
+      e.preventDefault();
+      goForward();
+    } else if (ctrl && e.shiftKey && (e.key === "o" || e.key === "O")) {
+      e.preventDefault();
+      void openFolder();
+    } else if (ctrl && !e.shiftKey && e.key === "o") {
+      e.preventDefault();
+      void openFile();
+    } else if (ctrl && e.shiftKey && (e.key === "f" || e.key === "F")) {
+      e.preventDefault();
+      if ($tree) searchOpen = !searchOpen;
+    } else if (ctrl && e.key === "b") {
+      e.preventDefault();
+      if (!$standalone) toggleSidebar();
+    } else if (ctrl && e.key === "e") {
+      e.preventDefault();
+      toggleEdit();
+    } else if (ctrl && e.key === "s") {
+      e.preventDefault();
+      void save();
+    } else if (ctrl && e.shiftKey && (e.key === "p" || e.key === "P")) {
+      e.preventDefault();
+      printDoc();
+    } else if (ctrl && e.shiftKey && (e.key === "e" || e.key === "E")) {
+      e.preventDefault();
+      void exportHtml();
+    } else if (ctrl && !e.shiftKey && e.key === "p") {
+      e.preventDefault();
+      if ($tree) quickOpenOpen = !quickOpenOpen;
+    } else if (ctrl && e.key === "w") {
+      e.preventDefault();
+      if ($currentPath) closeTab($currentPath);
+    } else if (ctrl && e.key === "Tab") {
+      e.preventDefault();
+      cycleTab(e.shiftKey ? -1 : 1);
+    } else if (ctrl && e.key === "PageDown") {
+      e.preventDefault();
+      cycleTab(1);
+    } else if (ctrl && e.key === "PageUp") {
+      e.preventDefault();
+      cycleTab(-1);
+    } else if (ctrl && !e.shiftKey && e.key === "f") {
+      e.preventDefault();
+      findQuery = "";
+      findOpen = true;
+    } else if (ctrl && (e.key === "=" || e.key === "+")) {
+      e.preventDefault();
+      zoomIn();
+    } else if (ctrl && e.key === "-") {
+      e.preventDefault();
+      zoomOut();
+    } else if (ctrl && e.key === "0") {
+      e.preventDefault();
+      zoomReset();
+    } else if (e.key === "Escape") {
+      if (quickOpenOpen) quickOpenOpen = false;
+      else if (searchOpen) searchOpen = false;
+    }
+  }
+
+  function onGlobalMouseUp(e: MouseEvent) {
+    // Mouse "back" (button 3) and "forward" (button 4) buttons.
+    if (e.button === 3) {
+      e.preventDefault();
+      goBack();
+    } else if (e.button === 4) {
+      e.preventDefault();
+      goForward();
+    }
   }
 
   // Dynamic breadcrumb of the current file path relative to the root.
@@ -216,21 +613,27 @@
     const rootNorm = root.replace(/\\/g, "/").replace(/\/+$/, "");
     return rootNorm + "/" + rel;
   }
+
+  function themeButtonIcon(pref: string): string {
+    return pref === "light" ? "☀️" : pref === "dark" ? "🌙" : "🖥️";
+  }
 </script>
+
+<svelte:window onkeydown={onGlobalKeydown} onmouseup={onGlobalMouseUp} />
 
 <div
   class="app"
   class:standalone={$standalone}
   class:split={$viewMode === "split"}
-  class:sidebar-collapsed={sidebarCollapsed}
-  style="--sidebar-w: {sidebarCollapsed ? 0 : sidebarWidth}px"
+  class:sidebar-collapsed={$sidebarCollapsedPref}
+  style="--sidebar-w: {$sidebarCollapsedPref ? 0 : $sidebarWidthPref}px"
 >
   {#if !$standalone}
-    <aside class="sidebar" class:collapsed={sidebarCollapsed}>
-      {#if !sidebarCollapsed}
+    <aside class="sidebar" class:collapsed={$sidebarCollapsedPref}>
+      {#if !$sidebarCollapsedPref}
         <div class="toolbar">
-          <button class="btn" onclick={openFolder} title="Open folder">📂 Folder</button>
-          <button class="btn" onclick={openFile} title="Open file">📄 File</button>
+          <button class="btn" onclick={openFolder} title="Open folder (Ctrl+Shift+O)">📂 Folder</button>
+          <button class="btn" onclick={openFile} title="Open file (Ctrl+O)">📄 File</button>
         </div>
         {#if $tree}
           <div class="tree-scroll">
@@ -244,8 +647,8 @@
       onmousedown={startDrag}
       ondblclick={toggleSidebar}
       onkeydown={(e) => {
-        if (e.key === "ArrowLeft") sidebarWidth = Math.max(MIN_SIDEBAR, sidebarWidth - 16);
-        else if (e.key === "ArrowRight") sidebarWidth = Math.min(MAX_SIDEBAR, sidebarWidth + 16);
+        if (e.key === "ArrowLeft") $sidebarWidthPref = Math.max(MIN_SIDEBAR, $sidebarWidthPref - 16);
+        else if (e.key === "ArrowRight") $sidebarWidthPref = Math.min(MAX_SIDEBAR, $sidebarWidthPref + 16);
         else if (e.key === "Enter" || e.key === " ") toggleSidebar();
       }}
       aria-label="Resize sidebar: drag or use arrow keys; double-click or Enter to toggle"
@@ -259,9 +662,9 @@
         <button
           class="btn icon-btn"
           onclick={toggleSidebar}
-          title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+          title={($sidebarCollapsedPref ? "Show sidebar" : "Hide sidebar") + " (Ctrl+B)"}
         >
-          {sidebarCollapsed ? "☰" : "⟦"}
+          ☰
         </button>
       {/if}
       <button
@@ -269,9 +672,17 @@
         onclick={goBack}
         oncontextmenu={openBackMenu}
         disabled={!$canGoBack}
-        title="Back (right-click for history)"
+        title="Back (Alt+←) — right-click for history"
       >
         ←
+      </button>
+      <button
+        class="btn icon-btn"
+        onclick={goForward}
+        disabled={!$canGoForward}
+        title="Forward (Alt+→)"
+      >
+        →
       </button>
       <nav class="breadcrumb" aria-label="File path">
         {#each crumbs as c, i}
@@ -283,41 +694,111 @@
             disabled={!$tree}
           >{c.name}</button>
         {/each}
+        {#if $dirty}<span class="dirty-dot" title="Unsaved changes">●</span>{/if}
       </nav>
       <div class="spacer"></div>
-      <button class="btn icon-btn" onclick={() => theme.toggle()} title="Toggle theme">
-        {$theme === "dark" ? "🌙" : "☀️"}
+      {#if $viewMode === "split"}
+        <button class="btn" onclick={save} disabled={!$dirty} title="Save (Ctrl+S)">
+          💾 Save
+        </button>
+      {/if}
+      {#if $currentPath && kindCur === "markdown"}
+        <button
+          class="btn icon-btn"
+          class:toggled={$outlineOpenPref}
+          onclick={() => ($outlineOpenPref = !$outlineOpenPref)}
+          title="Toggle outline"
+        >
+          📑
+        </button>
+        <button class="btn icon-btn" onclick={exportHtml} title="Export HTML (Ctrl+Shift+E)">
+          📤
+        </button>
+      {/if}
+      {#if $currentPath}
+        <button class="btn icon-btn" onclick={printDoc} title="Print / save as PDF (Ctrl+Shift+P)">
+          🖨️
+        </button>
+      {/if}
+      <button
+        class="btn icon-btn"
+        onclick={cycleTheme}
+        title="Theme: {$themePref} (click to change)"
+      >
+        {themeButtonIcon($themePref)}
       </button>
-      <button class="btn" onclick={toggleEdit} title="Toggle edit">
+      <button class="btn" onclick={toggleEdit} title="Toggle edit (Ctrl+E)">
         {$viewMode === "preview" ? "✏️ Edit" : "👁️ Preview"}
       </button>
     </div>
 
-    {#if $standalone}
+    {#if $standalone && $currentPath}
       <div class="toolbar standalone-bar">
-        <button class="btn" onclick={openFolder}>📂 Open Containing Folder</button>
+        <button class="btn" onclick={openContainingFolder}>📂 Open Containing Folder</button>
         <button class="btn" onclick={openFile}>📄 Open File</button>
       </div>
     {/if}
 
-    <div class="content">
-      {#if $viewMode === "split"}
-        <div class="editor">
-          <textarea
-            bind:value={$currentContent}
-            spellcheck="false"
-            placeholder="Edit markdown here..."
-          ></textarea>
-        </div>
+    {#if !$standalone && $openTabs.length > 0}
+      <TabStrip />
+    {/if}
+
+    <div class="content-wrap">
+      {#if findOpen}
+        {#key findQuery}
+          <FindBar initialQuery={findQuery} onclose={() => (findOpen = false)} />
+        {/key}
       {/if}
-      <MarkdownPreview />
+      <div class="content-row">
+        <div class="content" style="zoom: {$zoom}">
+          {#if !$currentPath}
+            <Welcome
+              onOpenFolder={openFolder}
+              onOpenFile={openFile}
+              onOpenRecent={openRecent}
+            />
+          {:else}
+            {#if $viewMode === "split"}
+              <div class="editor">
+                <textarea
+                  bind:value={$currentContent}
+                  oninput={onEditorInput}
+                  spellcheck="false"
+                  placeholder="Edit markdown here..."
+                ></textarea>
+              </div>
+            {/if}
+            <MarkdownPreview />
+          {/if}
+        </div>
+        {#if showOutline}
+          <Outline />
+        {/if}
+      </div>
     </div>
 
-    {#if $status}
-      <div class="status">{$status}</div>
-    {/if}
+    <div class="status" class:hidden={!$status && !wordStats && $zoom === 1}>
+      <span class="status-msg">{$status}</span>
+      <span class="status-spacer"></span>
+      {#if $zoom !== 1}
+        <span class="status-item">{Math.round($zoom * 100)}%</span>
+      {/if}
+      {#if wordStats}
+        <span class="status-item">
+          {wordStats.words.toLocaleString()} words · ~{wordStats.minutes} min
+        </span>
+      {/if}
+    </div>
   </main>
 </div>
+
+{#if quickOpenOpen}
+  <QuickOpen onclose={() => (quickOpenOpen = false)} />
+{/if}
+
+{#if searchOpen}
+  <SearchPanel onclose={() => (searchOpen = false)} onpick={onSearchPick} />
+{/if}
 
 {#if backMenuOpen}
   <div
@@ -330,6 +811,7 @@
       <button class="back-menu-item" role="menuitem" onclick={() => pickBack(i)}>
         <span class="back-menu-idx">{i + 1}</span>
         <span class="back-menu-name">{shortName(entry)}</span>
+        <span class="back-menu-dir">{parentDir(entry)}</span>
       </button>
     {/each}
   </div>
@@ -399,6 +881,9 @@
     background: var(--topbar-bg);
     min-height: 40px;
   }
+  .btn.toggled {
+    background: var(--row-active);
+  }
 
   /* Breadcrumb uses the app UI font (fixes the odd-font filename display). */
   .breadcrumb {
@@ -436,6 +921,11 @@
     color: var(--muted);
     user-select: none;
   }
+  .dirty-dot {
+    color: var(--fg);
+    margin-left: 6px;
+    font-size: 10px;
+  }
 
   .spacer {
     flex: 1;
@@ -445,11 +935,26 @@
     border-bottom: 1px solid var(--border);
   }
 
+  .content-wrap {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 0;
+  }
+  .content-row {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    overflow: hidden;
+  }
   .content {
     flex: 1;
     display: grid;
     grid-template-columns: 1fr;
     overflow: auto;
+    min-width: 0;
   }
   /* split layout: when viewMode is split, show editor + preview side by side. */
   .app.split .content {
@@ -462,12 +967,31 @@
   }
 
   .status {
+    display: flex;
+    align-items: center;
+    gap: 12px;
     padding: 4px 12px;
     font-size: 12px;
     color: var(--muted);
     border-top: 1px solid var(--border);
     background: var(--topbar-bg);
     font-family: var(--font-ui);
+    min-height: 24px;
+  }
+  .status.hidden {
+    display: none;
+  }
+  .status-msg {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .status-spacer {
+    flex: 1;
+  }
+  .status-item {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Back-button right-click history menu */
@@ -475,7 +999,7 @@
     position: fixed;
     z-index: 1000;
     min-width: 220px;
-    max-width: 360px;
+    max-width: 400px;
     max-height: 60vh;
     overflow-y: auto;
     background: var(--topbar-bg);
@@ -513,5 +1037,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .back-menu-dir {
+    color: var(--muted);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin-left: auto;
+    padding-left: 12px;
   }
 </style>

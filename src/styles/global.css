@@ -110,6 +110,68 @@ textarea {
   background: var(--topbar-bg);
 }
 
+/* ---- Print: only the rendered document, on white, full width ---- */
+@media print {
+  /* Force light theme values regardless of the app theme (saves ink and
+     matches print expectations). :root[data-theme=...] outranks the normal
+     theme selectors. */
+  :root,
+  :root[data-theme="dark"],
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --fg: #24292f;
+    --muted: #6c7686;
+    --border: #e1e4e8;
+    --sidebar-bg: #ffffff;
+    --topbar-bg: #ffffff;
+    --row-hover: #ffffff;
+    --row-active: #ffffff;
+    --btn-bg: #ffffff;
+    --btn-fg: #24292f;
+    --btn-hover: #ffffff;
+  }
+
+  html,
+  body,
+  #app {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  /* flatten the app shell so the preview flows across pages */
+  .app,
+  .main,
+  .content-wrap,
+  .content-row,
+  .content {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  /* hide all chrome */
+  .sidebar,
+  .sidebar-resizer,
+  .topbar,
+  .tab-strip,
+  .toolbar,
+  .status,
+  .editor,
+  .outline,
+  .find-bar,
+  .back-menu,
+  .hover-card {
+    display: none !important;
+  }
+  .md-preview {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  /* don't waste toner on the copy buttons */
+  button.code-copy {
+    display: none !important;
+  }
+}
+
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;

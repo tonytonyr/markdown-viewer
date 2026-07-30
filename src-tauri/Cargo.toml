@@ -1,6 +1,6 @@
 [package]
 name = "mdv"
-version = "0.1.0"
+version = "0.2.0"
 description = "A lightweight cross-platform Markdown viewer"
 authors = ["you"]
 edition = "2021"
@@ -16,9 +16,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# protocol-asset: serve local files (images) to the webview via asset://
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
+# watch: filesystem change notifications (live re-render of the open file)
+tauri-plugin-fs = { version = "2", features = ["watch"] }
+# remembers window size/position across launches
+tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

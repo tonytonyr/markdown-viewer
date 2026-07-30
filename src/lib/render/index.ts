@@ -2,8 +2,15 @@ import MarkdownIt from "markdown-it";
 import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import texmath from "markdown-it-texmath";
+import anchor from "markdown-it-anchor";
 import katex from "katex";
 import hljs from "highlight.js";
+
+/** Slug used for heading IDs. Exported so navigation code (wikilink #heading
+ *  targets, in-page anchors) produces identical slugs to the renderer. */
+export function slugify(title: string): string {
+  return encodeURIComponent(String(title).trim().toLowerCase().replace(/\s+/g, "-"));
+}
 
 /**
  * The single Markdown rendering module for the app.
@@ -44,6 +51,7 @@ const md: MarkdownIt = new MarkdownIt({
 
 md.use(footnote);
 md.use(taskLists, { enabled: true, label: true });
+md.use(anchor, { slugify });
 md.use(texmath, {
   engine: katex,
   delimiters: "dollars",
@@ -64,11 +72,15 @@ md.inline.ruler.before("link", "wikilink", (state, silent) => {
     const alias = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : "";
     // file part is target without heading (#) or block (^) suffix
     const fileTarget = target.split("#")[0].split("^")[0].trim();
+    const hashIdx = target.indexOf("#");
+    const heading =
+      hashIdx >= 0 ? target.slice(hashIdx + 1).split("^")[0].trim() : "";
     const display = alias || target;
 
     const open = state.push("wikilink_open", "a", 1);
     open.attrSet("class", "wikilink");
     open.attrSet("data-target", fileTarget);
+    if (heading) open.attrSet("data-heading", heading);
     // href="#" prevents default navigation; we intercept clicks in the preview.
     open.attrSet("href", "#");
     const text = state.push("text", "", 0);
@@ -162,7 +174,7 @@ export function renderPlainText(src: string): string {
  * After injecting rendered HTML into the DOM, find any `.mermaid` placeholders
  * and render them with the bundled Mermaid. Idempotent for a given container.
  */
-let mermaidInitialized = false;
+let mermaidTheme: string | null = null;
 
 export async function renderMermaid(container: HTMLElement): Promise<void> {
   const nodes = Array.from(
@@ -173,14 +185,15 @@ export async function renderMermaid(container: HTMLElement): Promise<void> {
   const mermaidMod = await import("mermaid");
   const mermaid = mermaidMod.default;
 
-  if (!mermaidInitialized) {
-    // theme is read from <html data-theme>
-    const theme =
-      document.documentElement.getAttribute("data-theme") === "light"
-        ? "default"
-        : "dark";
+  // Theme is read from <html data-theme>; re-initialize whenever it changed
+  // so diagrams follow light/dark toggles instead of the first-render theme.
+  const theme =
+    document.documentElement.getAttribute("data-theme") === "light"
+      ? "default"
+      : "dark";
+  if (mermaidTheme !== theme) {
     mermaid.initialize({ startOnLoad: false, theme, securityLevel: "loose" });
-    mermaidInitialized = true;
+    mermaidTheme = theme;
   }
 
   for (const node of nodes) {

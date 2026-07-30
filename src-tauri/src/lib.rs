@@ -27,6 +27,10 @@ pub struct TreeNode {
     pub path: String,
     pub kind: NodeKind,
     pub children: Vec<TreeNode>,
+    /// True when this directory's children were NOT listed because the
+    /// recursion depth cap was hit; the frontend expands it on demand.
+    #[serde(default)]
+    pub capped: bool,
 }
 
 /// Read a directory into a tree. Directories are expanded recursively (bounded
@@ -59,8 +63,14 @@ fn build_tree(path: &Path, depth: u32) -> TreeNode {
                     files.push(p);
                 }
             }
-            dirs.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-            files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+            // Case-insensitive sort so "apple.md" doesn't come after "Zebra.md".
+            let lower_name = |p: &PathBuf| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default()
+            };
+            dirs.sort_by_key(|p| lower_name(p));
+            files.sort_by_key(|p| lower_name(p));
 
             // Directories first, then files. Cap recursion depth to avoid huge
             // initial loads; deeper levels can be expanded on demand later.
@@ -77,6 +87,7 @@ fn build_tree(path: &Path, depth: u32) -> TreeNode {
                         path: d.to_string_lossy().to_string(),
                         kind: NodeKind::Dir,
                         children: Vec::new(),
+                        capped: true,
                     }
                 };
                 children.push(child);
@@ -90,6 +101,7 @@ fn build_tree(path: &Path, depth: u32) -> TreeNode {
                     path: f.to_string_lossy().to_string(),
                     kind: NodeKind::File,
                     children: Vec::new(),
+                    capped: false,
                 });
             }
         }
@@ -100,6 +112,7 @@ fn build_tree(path: &Path, depth: u32) -> TreeNode {
         path: path.to_string_lossy().to_string(),
         kind,
         children,
+        capped: false,
     }
 }
 
@@ -112,9 +125,105 @@ fn open_folder(path: String) -> Result<TreeNode, String> {
     Ok(build_tree(&p, 0))
 }
 
+/// Expand a directory that was previously returned unexpanded (depth cap).
+/// Returns a fresh subtree rooted at `path`, itself depth-capped, so very deep
+/// hierarchies expand one "chunk" at a time.
+#[tauri::command]
+fn expand_dir(path: String) -> Result<TreeNode, String> {
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err(format!("Not a directory: {}", path));
+    }
+    Ok(build_tree(&p, 0))
+}
+
 #[tauri::command]
 fn read_file(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {}", path, e))
+}
+
+#[derive(Serialize, Clone)]
+pub struct SearchHit {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
+const SEARCH_MAX_HITS: usize = 500;
+const SEARCH_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn searchable(path: &Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "md" | "markdown" | "txt" | "text" | "log"
+        ),
+        None => false,
+    }
+}
+
+fn search_walk(dir: &Path, needle: &str, hits: &mut Vec<SearchHit>) {
+    if hits.len() >= SEARCH_MAX_HITS {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if hits.len() >= SEARCH_MAX_HITS {
+            return;
+        }
+        let p = entry.path();
+        let hidden = p
+            .file_name()
+            .map(|n| n.to_string_lossy().starts_with('.'))
+            .unwrap_or(false);
+        if hidden {
+            continue;
+        }
+        if p.is_dir() {
+            search_walk(&p, needle, hits);
+        } else if searchable(&p) {
+            let small = entry
+                .metadata()
+                .map(|m| m.len() <= SEARCH_MAX_FILE_BYTES)
+                .unwrap_or(false);
+            if !small {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&p) else { continue };
+            for (i, line) in content.lines().enumerate() {
+                if line.to_lowercase().contains(needle) {
+                    // trim long lines around nothing in particular; the UI
+                    // highlights the match itself
+                    let text: String = line.trim().chars().take(240).collect();
+                    hits.push(SearchHit {
+                        path: p.to_string_lossy().to_string(),
+                        line: (i + 1) as u32,
+                        text,
+                    });
+                    if hits.len() >= SEARCH_MAX_HITS {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Case-insensitive substring search across markdown/text files under `root`.
+/// Capped at SEARCH_MAX_HITS results and SEARCH_MAX_FILE_BYTES per file.
+#[tauri::command]
+fn search_files(root: String, query: String) -> Result<Vec<SearchHit>, String> {
+    let p = PathBuf::from(&root);
+    if !p.is_dir() {
+        return Err(format!("Not a directory: {}", root));
+    }
+    let needle = query.to_lowercase();
+    if needle.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hits = Vec::new();
+    search_walk(&p, &needle, &mut hits);
+    Ok(hits)
 }
 
 #[tauri::command]
@@ -161,10 +270,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             open_folder,
+            expand_dir,
             read_file,
             write_file,
+            search_files,
             get_initial_target
         ])
         .run(tauri::generate_context!())

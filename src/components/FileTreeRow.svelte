@@ -1,6 +1,15 @@
 <script lang="ts">
   import type { TreeNode } from "$lib/state/types";
-  import { currentPath, navigateTo } from "$lib/state/app";
+  import { isViewable } from "$lib/state/types";
+  import {
+    currentPath,
+    navigateTo,
+    expandedDirs,
+    toggleDir,
+    replaceNode,
+    status,
+  } from "$lib/state/app";
+  import { ipc } from "$lib/ipc";
   import { untrack } from "svelte";
   import FileTreeRow from "./FileTreeRow.svelte";
 
@@ -14,16 +23,43 @@
   // Root folder (depth 0) starts expanded; subdirectories collapsed.
   // Capture depth once (it's fixed per row instance) without reactivity.
   const isRoot = untrack(() => depth === 0);
-  let expanded = $state(isRoot);
 
-  function select(ev: MouseEvent) {
+  // Expansion lives in a shared store so navigation (wikilinks, back/forward,
+  // quick-open) can reveal the active file by expanding its ancestors.
+  let expanded = $derived(isRoot || $expandedDirs.has(node.path));
+
+  let loading = $state(false);
+
+  async function select(ev: MouseEvent) {
     ev.stopPropagation();
     if (node.kind === "file") {
       navigateTo(node.path);
-    } else {
-      expanded = !expanded;
+      return;
     }
+    // Depth-capped directory: fetch its subtree on first expand.
+    if (!expanded && node.capped && node.children.length === 0 && !loading) {
+      loading = true;
+      try {
+        const sub = await ipc.expandDir(node.path);
+        replaceNode(node.path, sub);
+      } catch (e) {
+        status.set("Error expanding folder: " + (e as Error).message);
+      } finally {
+        loading = false;
+      }
+    }
+    if (!isRoot) toggleDir(node.path);
   }
+
+  // Reveal: when this row becomes the active file, scroll it into view.
+  let el: HTMLButtonElement | undefined = $state();
+  $effect(() => {
+    if (node.kind === "file" && $currentPath === node.path && el) {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  });
+
+  let viewable = $derived(node.kind === "dir" || isViewable(node.path));
 </script>
 
 {#if node.kind === "dir"}
@@ -33,7 +69,7 @@
     onclick={select}
     aria-expanded={expanded}
   >
-    <span class="chevron">{expanded ? "▾" : "▸"}</span>
+    <span class="chevron">{loading ? "⏳" : expanded ? "▾" : "▸"}</span>
     <span class="icon">📁</span>
     <span class="label">{node.name}</span>
   </button>
@@ -44,10 +80,13 @@
   {/if}
 {:else}
   <button
+    bind:this={el}
     class="tree-row file"
     class:active={$currentPath === node.path}
+    class:dim={!viewable}
     style="padding-left:{depth * 14 + 8 + 14}px"
     onclick={select}
+    title={viewable ? undefined : "Binary file — cannot be displayed"}
   >
     <span class="icon">{node.name.endsWith(".md") ? "📝" : "📄"}</span>
     <span class="label">{node.name}</span>
@@ -78,6 +117,9 @@
   }
   .tree-row.active {
     background: var(--row-active);
+  }
+  .tree-row.dim {
+    opacity: 0.45;
   }
   .chevron {
     width: 10px;
