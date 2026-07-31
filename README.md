@@ -51,7 +51,11 @@ The filesystem is the database.
   is fetched from a CDN
 - 🪶 **Lightweight** — Tauri-based, ~10 MB installers, a fraction of the memory
   of Electron apps
-- ⌨️ **CLI friendly** — `mdv <file-or-folder>` opens straight into your target
+- 🔍 **Quick open** (Ctrl+P), **find in document** (Ctrl+F), and **search
+  across the folder** (Ctrl+Shift+F)
+- 📑 **Outline panel** with scroll-spy, live **file watching**, and **tabs**
+  for multiple open documents
+- 🖨️ **Print / export** — print to PDF, or export a document as standalone HTML
 
 ## Install
 
@@ -67,17 +71,16 @@ Grab an installer from the **[latest release](https://github.com/tonytonyr/markd
 
 ## Usage
 
-- Launch **mdv** and pick a folder (or a single file) — or pass one on the
-  command line:
-
-  ```sh
-  mdv ~/notes           # open a folder: tree + preview
-  mdv README.md         # open one file: distraction-free preview
-  ```
-
+- Launch **mdv** and pick a folder or file from the welcome screen, or drag a
+  folder/file onto the window.
+- Recently opened folders/files are listed on the welcome screen for quick
+  reopening.
 - Click through the tree; Markdown renders in the main pane, anything else
   shows as plain text.
-- `[[wikilinks]]` navigate between notes; **Back** retraces your steps.
+- `[[wikilinks]]` navigate between notes; **Back**/**Forward** retrace your
+  steps (right-click Back for the full history).
+- If you'd like `mdv somefile.md` to work from a terminal, add the install
+  directory to your PATH yourself (mdv does not modify PATH automatically).
 
 ## How it's built
 
@@ -110,10 +113,7 @@ a `v*` tag is pushed.
 
 ## Roadmap
 
-- [ ] Basic editing (CodeMirror 6, split view)
-- [ ] Back-button history menu (right-click, browser-style)
-- [ ] File watching → live re-render
-- [ ] Lazy expansion for very deep trees
+- [ ] Richer editing (CodeMirror 6: syntax highlighting, scroll-synced split view)
 
 ## License
 
